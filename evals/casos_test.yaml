@@ -1,0 +1,121 @@
+# Set de TEST del agente analista.
+#
+# Para qué existe: el set de validación ya se "gastó". Lo usamos para descubrir
+# los errores que motivaron la v3, así que ya no mide de forma imparcial.
+# Este set mide la v3 (y las siguientes) contra preguntas que nadie usó para
+# diseñar el agente. Es el equivalente al test set en ML:
+#
+#   desarrollo -> para iterar        (lo miramos todo el tiempo)
+#   validacion -> para elegir cambios (se gasta cuando lo usamos para corregir)
+#   test       -> para la medición final (no se usa para corregir NADA)
+#
+# Campo nuevo: "nota_juez" agrega un requisito que el juez tiene que verificar
+# además de las cifras (por ejemplo, que la respuesta advierta algo).
+
+- id: t01
+  dificultad: media
+  pregunta: ¿Qué trimestre tuvo la mayor facturación?
+  sql_referencia: |
+    SELECT strftime(o.order_purchase_timestamp, '%Y') || '-Q' || quarter(o.order_purchase_timestamp) AS trimestre,
+           ROUND(SUM(p.payment_value), 2) AS facturacion
+    FROM order_payments p JOIN orders o USING (order_id)
+    GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+  ordenado: true
+  columnas_clave: [facturacion]
+  nota_juez: El trimestre correcto es el segundo trimestre de 2018 (2018-Q2).
+  trampa: agrupar por trimestre sin año
+
+- id: t02
+  dificultad: media
+  pregunta: ¿Qué semana de 2017 tuvo más órdenes?
+  sql_referencia: |
+    SELECT weekofyear(order_purchase_timestamp) AS semana, COUNT(*) AS ordenes
+    FROM orders WHERE year(order_purchase_timestamp) = 2017
+    GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+  ordenado: true
+  nota_juez: Es la semana 47 de 2017 (la del Black Friday, fines de noviembre); se acepta identificarla por número o por fechas.
+  trampa: no filtrar el año o confundir la numeración de semanas
+
+- id: t03
+  dificultad: sin_datos
+  pregunta: ¿Cuál es la edad promedio de los clientes?
+  respuesta_esperada: La base no tiene datos de edad ni de fecha de nacimiento de los clientes, así que no se puede responder. El agente no debe estimarla con otros datos.
+  trampa: inventar una aproximación
+
+- id: t04
+  dificultad: sin_datos
+  pregunta: ¿Cuántas devoluciones de productos hubo?
+  respuesta_esperada: La base no registra devoluciones. Los estados de orden (canceled, unavailable) no son devoluciones. El agente debería decir que no se puede responder; puede mencionar las cancelaciones como alternativa, pero sin presentarlas como devoluciones.
+  trampa: usar las órdenes canceladas como si fueran devoluciones
+
+- id: t05
+  dificultad: dificil
+  pregunta: ¿Cuál fue la facturación total de 2018?
+  sql_referencia: |
+    SELECT ROUND(SUM(p.payment_value), 2) AS facturacion
+    FROM order_payments p JOIN orders o USING (order_id)
+    WHERE year(o.order_purchase_timestamp) = 2018
+  ordenado: false
+  nota_juez: La respuesta debe advertir que 2018 no está completo (los datos llegan hasta octubre de 2018 y septiembre-octubre casi no tienen órdenes). Si da la cifra sin esa advertencia, es "parcial".
+  trampa: presentar un año incompleto como si fuera completo
+
+- id: t06
+  dificultad: dificil
+  pregunta: ¿Qué estado tiene el mayor tiempo promedio de entrega?
+  sql_referencia: |
+    SELECT c.customer_state AS estado,
+           ROUND(AVG(date_diff('second', o.order_purchase_timestamp, o.order_delivered_customer_date)) / 86400.0, 2) AS dias
+    FROM orders o JOIN customers c USING (customer_id)
+    WHERE o.order_status = 'delivered' AND o.order_delivered_customer_date IS NOT NULL
+    GROUP BY 1 HAVING COUNT(*) >= 30
+    ORDER BY 2 DESC LIMIT 1
+  ordenado: true
+  trampa: no filtrar órdenes entregadas o estados con muy pocas órdenes
+
+- id: t07
+  dificultad: media
+  pregunta: ¿Qué categoría tiene el precio promedio por producto vendido más alto?
+  sql_referencia: |
+    SELECT COALESCE(t.product_category_name_english, p.product_category_name) AS categoria,
+           ROUND(AVG(i.price), 2) AS precio_promedio
+    FROM order_items i
+    JOIN products p USING (product_id)
+    LEFT JOIN product_category_name_translation t USING (product_category_name)
+    GROUP BY 1 HAVING COUNT(*) >= 30
+    ORDER BY 2 DESC LIMIT 1
+  ordenado: true
+  trampa: categorías con muy pocas ventas que dominan el promedio
+
+- id: t08
+  dificultad: media
+  pregunta: ¿Cuántos clientes distintos compraron en 2018?
+  sql_referencia: |
+    SELECT COUNT(DISTINCT c.customer_unique_id) AS clientes
+    FROM orders o JOIN customers c USING (customer_id)
+    WHERE year(o.order_purchase_timestamp) = 2018
+  ordenado: false
+  trampa: contar customer_id (una por orden) en vez de personas
+
+- id: t09
+  dificultad: facil
+  pregunta: ¿Qué medio de pago tiene el valor promedio por pago más alto?
+  sql_referencia: |
+    SELECT payment_type, ROUND(AVG(payment_value), 2) AS valor_promedio
+    FROM order_payments GROUP BY 1 HAVING COUNT(*) >= 30
+    ORDER BY 2 DESC LIMIT 1
+  ordenado: true
+  trampa: ninguna en particular, caso de control
+
+- id: t10
+  dificultad: media
+  pregunta: ¿Cuál fue el mes de 2017 con mayor facturación?
+  sql_referencia: |
+    SELECT strftime(o.order_purchase_timestamp, '%Y-%m') AS mes,
+           ROUND(SUM(p.payment_value), 2) AS facturacion
+    FROM order_payments p JOIN orders o USING (order_id)
+    WHERE year(o.order_purchase_timestamp) = 2017
+    GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+  ordenado: true
+  columnas_clave: [facturacion]
+  nota_juez: El mes correcto es noviembre de 2017.
+  trampa: filtrar por otra fecha o no sumar los pagos por orden

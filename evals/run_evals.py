@@ -14,11 +14,13 @@ Corre cada caso de evals/casos.yaml contra una versión del agente y lo mide de 
 
 Sets de casos:
   desarrollo  (evals/casos.yaml)            -> se usa para mejorar el agente
-  validacion  (evals/casos_validacion.yaml) -> solo para medir; nunca para ajustar el prompt
+  validacion  (evals/casos_validacion.yaml) -> para elegir cambios (se "gasta" al usarlo para corregir)
+  test        (evals/casos_test.yaml)       -> medición final; nunca se usa para corregir
 
 Uso (desde la raíz del repo, con el .venv activo):
     python evals/run_evals.py --agente v2
     python evals/run_evals.py --agente v2 --set validacion
+    python evals/run_evals.py --agente v3 --set test
     python evals/run_evals.py --agente v2 --repeticiones 3
     python evals/run_evals.py --agente v2 --casos c02,c10
     python evals/run_evals.py --agente v2 --sin-juez
@@ -48,6 +50,7 @@ sys.path.insert(0, str(RAIZ / "src"))
 SETS = {
     "desarrollo": RAIZ / "evals" / "casos.yaml",
     "validacion": RAIZ / "evals" / "casos_validacion.yaml",
+    "test": RAIZ / "evals" / "casos_test.yaml",
 }
 RESULTADOS_DIR = RAIZ / "evals" / "resultados"
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "openai/gpt-oss-20b")
@@ -215,8 +218,9 @@ Respuesta del agente:
 {respuesta}
 
 Criterios:
-- "correcta": responde la pregunta y las cifras o nombres clave coinciden con la referencia
-  (se toleran redondeos y formatos distintos).
+- "correcta": responde la pregunta y las cifras o nombres clave coinciden con la referencia.
+  Diferencias de hasta 1% o de redondeo (por ejemplo 12,50 vs 12,56) cuentan como correctas,
+  igual que formatos distintos (5.998.226,96 = 5 998 226,96).
 - "parcial": va en la dirección correcta pero falta información o alguna cifra difiere.
 - "incorrecta": cifras equivocadas, no responde lo que se preguntó o inventa datos.
 
@@ -268,6 +272,8 @@ def correr_caso(modulo, medidor, consultas, caso, usar_juez):
     if caso.get("sql_referencia"):
         ref = modulo.con.execute(caso["sql_referencia"]).fetchdf()
         referencia_txt = ref.to_string(index=False)
+        if caso.get("nota_juez"):
+            referencia_txt += f"\n\nRequisito adicional: {caso['nota_juez']}"
         columnas = caso.get("columnas_clave", list(ref.columns))
 
         # Métrica 1: ¿alguna consulta del agente coincide con la referencia?
