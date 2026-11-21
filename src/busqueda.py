@@ -17,6 +17,11 @@ Cómo funciona una búsqueda:
 
 Filtrar ANTES de buscar ("pre-filtering") garantiza que los k resultados cumplan el
 filtro. Si se filtrara después, podrían quedar menos de k.
+
+Diversidad (MMR, Maximal Marginal Relevance): en vez de devolver las k más parecidas a
+la consulta (que suelen ser casi copias: "Entrega atrasada" x3), elige de a una la
+reseña que mejor equilibra "parecida a la consulta" con "distinta de las ya elegidas".
+  python src/busqueda.py "entrega atrasada" --diversidad 0.3
 """
 
 import argparse
@@ -70,8 +75,30 @@ class BuscadorResenas:
         """Cuántas reseñas cumplen los filtros (para dar contexto: '8 de 1.265')."""
         return int(self._mascara(**filtros).sum())
 
-    def buscar(self, consulta: str, k: int = 8, **filtros) -> list[dict]:
-        """filtros: categoria, estado, puntaje_min, puntaje_max, desde, hasta (YYYY-MM-DD)."""
+    @staticmethod
+    def _mmr(vectores: np.ndarray, similitudes: np.ndarray, k: int, diversidad: float) -> list[int]:
+        """Elige k posiciones equilibrando relevancia y diversidad.
+        diversidad = 0 -> solo relevancia; diversidad = 1 -> solo variedad."""
+        pool = list(np.argsort(-similitudes)[: k * 5])   # solo consideramos los más relevantes
+        elegidos: list[int] = []
+        while pool and len(elegidos) < k:
+            if not elegidos:
+                mejor = pool[0]
+            else:
+                parecido_a_elegidos = (vectores[pool] @ vectores[elegidos].T).max(axis=1)
+                puntaje = (1 - diversidad) * similitudes[pool] - diversidad * parecido_a_elegidos
+                mejor = pool[int(np.argmax(puntaje))]
+            elegidos.append(mejor)
+            pool.remove(mejor)
+        return elegidos
+
+    def categorias_disponibles(self) -> set[str]:
+        return {c.lower() for cs in self.meta["categorias"] for c in cs}
+
+    def buscar(self, consulta: str, k: int = 8, diversidad: float | None = None,
+               **filtros) -> list[dict]:
+        """filtros: categoria, estado, puntaje_min, puntaje_max, desde, hasta (YYYY-MM-DD).
+        diversidad: None = solo relevancia; 0.3 es un buen valor para resultados variados."""
         # 1. Filtro exacto por metadata
         candidatos = np.flatnonzero(self._mascara(**filtros))
         if len(candidatos) == 0:
@@ -81,8 +108,12 @@ class BuscadorResenas:
         q = self.modelo.encode([f"query: {consulta}"], normalize_embeddings=True)[0].astype(np.float32)
 
         # 3. Similitud coseno = producto punto (los vectores están normalizados)
-        similitudes = self.vectores[candidatos] @ q
-        top = np.argsort(-similitudes)[:k]
+        vectores = self.vectores[candidatos]
+        similitudes = vectores @ q
+        if diversidad:
+            top = self._mmr(vectores, similitudes, k, diversidad)
+        else:
+            top = np.argsort(-similitudes)[:k]
 
         resultados = []
         for pos in top:
@@ -107,11 +138,13 @@ def main():
     parser.add_argument("--estado")
     parser.add_argument("--puntaje-min", type=int)
     parser.add_argument("--puntaje-max", type=int)
+    parser.add_argument("--diversidad", type=float, help="0 a 1; p. ej. 0.3 para resultados variados")
     args = parser.parse_args()
 
     buscador = BuscadorResenas()
     resultados = buscador.buscar(
-        args.consulta, k=args.k, categoria=args.categoria, estado=args.estado,
+        args.consulta, k=args.k, diversidad=args.diversidad,
+        categoria=args.categoria, estado=args.estado,
         puntaje_min=args.puntaje_min, puntaje_max=args.puntaje_max,
     )
     filtros = dict(categoria=args.categoria, estado=args.estado,

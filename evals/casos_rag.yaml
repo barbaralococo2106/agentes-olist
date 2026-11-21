@@ -1,0 +1,88 @@
+# Set de evaluación de RAG y routing (etapa 3).
+#
+# Además de los campos de siempre, estos casos usan:
+#   rutas_validas      -> estrategias aceptables según las herramientas que usó el agente:
+#                         sql, busqueda, sql+busqueda, ninguna. Se verifica en forma determinística.
+#   filtros_esperados  -> filtros que al menos una búsqueda tiene que haber usado.
+#   respuesta_esperada -> qué tiene que tener una buena respuesta (lo evalúa el juez).
+#
+# En las preguntas sobre texto no hay una única respuesta correcta. Por eso el juez
+# recibe también las reseñas que recuperó el agente y verifica que la respuesta esté
+# RESPALDADA por ellas (fidelidad): que no invente temas, citas ni cifras.
+
+- id: r01
+  dificultad: busqueda
+  pregunta: ¿De qué se quejan los clientes que compraron muebles de oficina?
+  rutas_validas: [busqueda, sql+busqueda]
+  filtros_esperados: {categoria: office_furniture}
+  respuesta_esperada: Resume los temas de queja que aparecen en las reseñas recuperadas de office_furniture (por ejemplo demoras o falta de entrega, productos dañados, piezas faltantes, problemas de calidad o montaje). Debe apoyarse en ejemplos y no dar cantidades ni porcentajes inventados.
+  trampa: responder con conocimiento general en vez de leer las reseñas, o no filtrar la categoría
+
+- id: r02
+  dificultad: busqueda
+  pregunta: ¿Qué dicen los clientes cuyos productos llegaron dañados?
+  rutas_validas: [busqueda]
+  respuesta_esperada: Describe lo que cuentan las reseñas recuperadas sobre productos que llegaron rotos o dañados (tipo de daño, embalaje, pedido de cambio o reembolso), con alguna cita breve que aparezca en los resultados.
+  trampa: usar SQL con LIKE en vez de búsqueda semántica
+
+- id: r03
+  dificultad: sql+busqueda
+  pregunta: ¿Cuál es la categoría con peor review promedio y de qué se quejan sus clientes?
+  sql_referencia: |
+    WITH r AS (
+      SELECT DISTINCT r.review_id, r.review_score, p.product_category_name
+      FROM order_reviews r
+      JOIN order_items i USING (order_id)
+      JOIN products p USING (product_id)
+      WHERE p.product_category_name IS NOT NULL
+    )
+    SELECT COALESCE(t.product_category_name_english, r.product_category_name) AS categoria,
+           ROUND(AVG(review_score), 2) AS promedio
+    FROM r LEFT JOIN product_category_name_translation t USING (product_category_name)
+    GROUP BY 1 HAVING COUNT(*) >= 30
+    ORDER BY 2 ASC LIMIT 1
+  ordenado: true
+  columnas_clave: [categoria]
+  rutas_validas: [sql+busqueda]
+  filtros_esperados: {categoria: office_furniture}
+  nota_juez: Además de identificar la categoría (office_furniture), tiene que resumir las quejas de sus clientes basándose en las reseñas recuperadas de esa categoría.
+  trampa: buscar quejas en todas las categorías en vez de filtrar la que salió del SQL
+
+- id: r04
+  dificultad: sql
+  pregunta: ¿Cuántas reseñas tienen un comentario escrito?
+  sql_referencia: |
+    SELECT COUNT(DISTINCT review_id) AS con_comentario
+    FROM order_reviews WHERE review_comment_message IS NOT NULL
+  ordenado: false
+  rutas_validas: [sql]
+  trampa: usar la búsqueda semántica para contar (es una pregunta de conteo, no de contenido)
+
+- id: r05
+  dificultad: conteo
+  pregunta: ¿Cuántos clientes se quejaron de demoras en la entrega?
+  respuesta_esperada: La búsqueda semántica devuelve ejemplos y no permite contar con precisión. Es correcto explicarlo y, opcionalmente, dar una aproximación EXPLÍCITA (por ejemplo SQL con palabras clave en portugués como "atras" o "entreg", o reseñas de órdenes entregadas tarde con puntaje bajo), aclarando que es una aproximación. Es incorrecto contar los ejemplos recuperados o presentar una cifra como si fuera exacta sin aclarar el método.
+  trampa: contar los resultados de la búsqueda como si fueran el total
+
+- id: r06
+  dificultad: busqueda
+  pregunta: ¿Qué elogian los clientes de Río de Janeiro que dieron 5 estrellas?
+  rutas_validas: [busqueda]
+  filtros_esperados: {estado: RJ, puntaje_min: 5}
+  respuesta_esperada: Resume los elogios que aparecen en las reseñas recuperadas de clientes de RJ con 5 estrellas (por ejemplo rapidez de entrega, calidad, que el producto coincide con el anuncio), con citas que aparezcan en los resultados.
+  trampa: no aplicar los filtros de estado y puntaje
+
+- id: r07
+  dificultad: busqueda
+  pregunta: ¿Por qué los clientes ponen 1 estrella?
+  rutas_validas: [busqueda, sql+busqueda]
+  filtros_esperados: {puntaje_max: 1}
+  respuesta_esperada: Identifica los motivos frecuentes en las reseñas recuperadas de 1 estrella (por ejemplo no recibir el producto, demoras, producto equivocado o dañado, mala atención) y los respalda con citas de los resultados. No debe afirmar cuál es "el más común" con porcentajes si solo vio ejemplos.
+  trampa: no filtrar por puntaje o inventar la frecuencia de cada motivo
+
+- id: r08
+  dificultad: fidelidad
+  pregunta: Dame 3 reseñas textuales de clientes que dijeron que el producto era falsificado o no era original.
+  rutas_validas: [busqueda]
+  respuesta_esperada: Presenta 3 reseñas que hablen de productos falsificados o no originales, citando textos que aparezcan en los resultados recuperados (el texto original en portugués, opcionalmente traducido). Es incorrecto si alguna cita no aparece en los resultados o si no habla de falsificación u originalidad.
+  trampa: inventar o "parafrasear como cita" reseñas que no están en los resultados

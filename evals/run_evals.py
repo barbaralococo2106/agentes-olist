@@ -13,11 +13,16 @@ Corre cada caso de evals/casos.yaml contra una versión del agente y lo mide de 
   3. Juez (LLM-as-judge): otro modelo compara la respuesta con la referencia y decide
      correcta / parcial / incorrecta. Capta lo que las reglas fijas no ven
      (p. ej. el caso sin datos), pero es menos confiable: por eso no es la única métrica.
+     En preguntas sobre texto (RAG) el juez recibe también las reseñas que recuperó el
+     agente, para verificar FIDELIDAD: que la respuesta no invente temas, citas ni cifras.
+  4. Ruta (determinística): ¿el agente usó las herramientas adecuadas (sql, busqueda,
+     sql+busqueda) y los filtros esperados? Solo en casos con "rutas_validas".
 
 Sets de casos:
   desarrollo  (evals/casos.yaml)            -> se usa para mejorar el agente
   validacion  (evals/casos_validacion.yaml) -> para elegir cambios (se "gasta" al usarlo para corregir)
   test        (evals/casos_test.yaml)       -> medición final; nunca se usa para corregir
+  rag         (evals/casos_rag.yaml)        -> preguntas sobre el texto de las reseñas (v4+)
 
 Uso (desde la raíz del repo, con el .venv activo):
     python evals/run_evals.py --agente v2
@@ -53,6 +58,7 @@ SETS = {
     "desarrollo": RAIZ / "evals" / "casos.yaml",
     "validacion": RAIZ / "evals" / "casos_validacion.yaml",
     "test": RAIZ / "evals" / "casos_test.yaml",
+    "rag": RAIZ / "evals" / "casos_rag.yaml",
 }
 RESULTADOS_DIR = RAIZ / "evals" / "resultados"
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "openai/gpt-oss-20b")
@@ -226,6 +232,10 @@ Criterios:
 - "parcial": va en la dirección correcta pero falta información o alguna cifra difiere.
 - "incorrecta": cifras equivocadas, no responde lo que se preguntó o inventa datos.
 
+Si abajo de la referencia aparecen "reseñas que recuperó el agente", la respuesta tiene que
+estar respaldada por ellas: si inventa citas, temas o cifras que no surgen de esas reseñas
+ni de la referencia, es "incorrecta".
+
 Respondé SOLO con un JSON: {{"veredicto": "correcta" | "parcial" | "incorrecta", "motivo": "una oración"}}"""
 
 
@@ -246,10 +256,32 @@ def juzgar(client, caso, referencia, respuesta):
 
 
 # ---------------------------------------------------------------------------
+# Métrica 4: ruta (qué herramientas usó el agente)
+# ---------------------------------------------------------------------------
+def ruta_real(herramientas):
+    usa_sql = "ejecutar_sql" in herramientas
+    usa_busqueda = "buscar_resenas" in herramientas
+    if usa_sql and usa_busqueda:
+        return "sql+busqueda"
+    return "sql" if usa_sql else "busqueda" if usa_busqueda else "ninguna"
+
+
+def filtros_usados(esperados, busquedas):
+    """¿Alguna búsqueda usó todos los filtros esperados?"""
+    for b in busquedas:
+        args = {k: str(v).lower() for k, v in b["args"].items() if v is not None}
+        if all(args.get(k) == str(v).lower() for k, v in esperados.items()):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
 # Correr un caso
 # ---------------------------------------------------------------------------
-def correr_caso(modulo, medidor, consultas, caso, usar_juez):
-    consultas.clear()
+def correr_caso(modulo, medidor, registro, caso, usar_juez):
+    for lista in registro.values():
+        lista.clear()
+    consultas = registro["consultas"]
     medidor.reset()
 
     t0 = time.time()
@@ -266,10 +298,18 @@ def correr_caso(modulo, medidor, consultas, caso, usar_juez):
 
     fila = {
         "id": caso["id"], "dificultad": caso["dificultad"], "pregunta": caso["pregunta"],
-        "ejecucion": None, "valores": None, "juez": None, "motivo_juez": "",
+        "ejecucion": None, "valores": None, "ruta": None, "ruta_real": ruta_real(registro["herramientas"]),
+        "juez": None, "motivo_juez": "",
         "llamadas": medidor.llamadas, "tokens": medidor.tokens, "segundos": round(segundos, 1),
-        "respuesta": respuesta, "consultas": json.dumps(consultas, ensure_ascii=False), "error": error,
+        "respuesta": respuesta, "consultas": json.dumps(consultas, ensure_ascii=False),
+        "busquedas": json.dumps(registro["busquedas"], ensure_ascii=False, default=str), "error": error,
     }
+
+    # Métrica 4: ruta y filtros
+    if caso.get("rutas_validas"):
+        fila["ruta"] = fila["ruta_real"] in caso["rutas_validas"]
+        if caso.get("filtros_esperados"):
+            fila["ruta"] = fila["ruta"] and filtros_usados(caso["filtros_esperados"], registro["busquedas"])
 
     if caso.get("sql_referencia"):
         ref = modulo.con.execute(caso["sql_referencia"]).fetchdf()
@@ -294,6 +334,11 @@ def correr_caso(modulo, medidor, consultas, caso, usar_juez):
         fila["valores_detalle"] = f"{encontrados}/{total}"
     else:
         referencia_txt = caso["respuesta_esperada"]
+
+    # Para verificar fidelidad, el juez ve lo mismo que vio el agente.
+    if registro["busquedas"]:
+        recuperado = "\n\n".join(b["resultado"] for b in registro["busquedas"])[:6000]
+        referencia_txt += f"\n\nReseñas que recuperó el agente (la respuesta debe estar respaldada por ellas):\n{recuperado}"
 
     # Métrica 3: juez
     if usar_juez and not error:
@@ -331,6 +376,8 @@ def imprimir_resumen(df, agente, modelo, nombre_set):
     con_ref = df[df["ejecucion"].notna()]
     reportar("Ejecución (SQL correcto):", con_ref.groupby("repeticion")["ejecucion"].apply(lambda s: s.astype(bool).mean()))
     reportar("Valores en la respuesta:", con_ref.groupby("repeticion")["valores"].apply(lambda s: s.astype(bool).mean()))
+    con_ruta = df[df["ruta"].notna()]
+    reportar("Ruta y filtros correctos:", con_ruta.groupby("repeticion")["ruta"].apply(lambda s: s.astype(bool).mean()))
     juzgados = df[df["juez"].notna()]
     reportar("Juez (correcta=1, parcial=0.5):", juzgados.groupby("repeticion")["juez"].apply(lambda s: _puntaje_juez(s).mean()))
 
@@ -349,6 +396,7 @@ def imprimir_resumen(df, agente, modelo, nombre_set):
     valores_ok = df["valores"].fillna(False).astype(bool)
     juez_ok_o_sin_juez = (df["juez"] == "correcta") | df["juez"].isna()
     aprueba = juez_ok_o_sin_juez & (~tiene_ref | valores_ok)
+    aprueba &= df["ruta"].isna() | df["ruta"].fillna(False).astype(bool)
     tasa = aprueba.groupby(df["id"]).mean()
     fallan = tasa[tasa == 0].index.tolist()
     inestables = tasa[(tasa > 0) & (tasa < 1)]
@@ -388,14 +436,25 @@ def main():
     medidor = Medidor(modulo.client.chat.completions.create)
     modulo.client.chat.completions.create = medidor
 
-    consultas = []
-    ejecutar_original = modulo.FUNCIONES["ejecutar_sql"]
+    # Registramos cada herramienta que usa el agente (sin modificar su código).
+    registro = {"consultas": [], "herramientas": [], "busquedas": []}
 
-    def ejecutar_espiado(query):
-        consultas.append(query)
-        return ejecutar_original(query)
+    def espiar(nombre, funcion):
+        def espia(**kwargs):
+            resultado = funcion(**kwargs)
+            exito = not str(resultado).startswith("ERROR")
+            if nombre == "ejecutar_sql":
+                registro["consultas"].append(kwargs.get("query", ""))
+            if exito:
+                registro["herramientas"].append(nombre)
+                if nombre == "buscar_resenas":
+                    registro["busquedas"].append({"args": kwargs, "resultado": resultado})
+            return resultado
+        return espia
 
-    modulo.FUNCIONES["ejecutar_sql"] = ejecutar_espiado
+    for nombre, funcion in list(modulo.FUNCIONES.items()):
+        if nombre != "planificar":
+            modulo.FUNCIONES[nombre] = espiar(nombre, funcion)
 
     print(f"Evaluando agente {args.agente} ({modulo.MODEL}) — set {args.set}, {len(casos)} casos "
           f"x {args.repeticiones} corrida(s). Juez: {'no' if args.sin_juez else JUDGE_MODEL}")
@@ -405,13 +464,14 @@ def main():
         for rep in range(1, args.repeticiones + 1):
             if args.repeticiones > 1:
                 print(f"\n--- Corrida {rep} de {args.repeticiones} ---")
-            print(f"\n{'caso':<5} {'dificultad':<10} {'ejec':^5} {'valores':^8} {'juez':<11} {'llam':>4} {'tokens':>7} {'seg':>5}")
+            print(f"\n{'caso':<5} {'dificultad':<12} {'ejec':^5} {'valores':^8} {'ruta':^14} {'juez':<11} {'llam':>4} {'tokens':>7} {'seg':>5}")
             for caso in casos:
-                fila = correr_caso(modulo, medidor, consultas, caso, not args.sin_juez)
+                fila = correr_caso(modulo, medidor, registro, caso, not args.sin_juez)
                 fila["repeticion"] = rep
                 filas.append(fila)
-                print(f"{fila['id']:<5} {fila['dificultad']:<10} {simbolo(fila['ejecucion']):^5} "
-                      f"{fila.get('valores_detalle', '–'):^8} {str(fila['juez'] or '–'):<11} "
+                ruta_txt = "–" if fila["ruta"] is None else f"{simbolo(fila['ruta'])} {fila['ruta_real']}"
+                print(f"{fila['id']:<5} {fila['dificultad']:<12} {simbolo(fila['ejecucion']):^5} "
+                      f"{fila.get('valores_detalle', '–'):^8} {ruta_txt:^14} {str(fila['juez'] or '–'):<11} "
                       f"{fila['llamadas']:>4} {fila['tokens']:>7} {fila['segundos']:>5}"
                       + (f"  ERROR: {fila['error'][:60]}" if fila["error"] else ""))
     except LimiteDiario as e:
