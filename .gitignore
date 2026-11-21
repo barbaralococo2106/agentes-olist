@@ -17,4 +17,4 @@ __pycache__/
 .DS_Store
 .vscode/
 
-logs/
+logs/data/indice/
