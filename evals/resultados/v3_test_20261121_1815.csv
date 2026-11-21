@@ -1,0 +1,7 @@
+id,dificultad,pregunta,ejecucion,valores,juez,motivo_juez,llamadas,tokens,segundos,respuesta,consultas,error,valores_detalle,repeticion
+t02,media,¿Qué semana de 2017 tuvo más órdenes?,True,True,correcta,El agente identificó correctamente la semana 47 de 2017 y reportó 3008 órdenes.,3,8001,2.6,"- La semana con mayor número de órdenes en 2017 comenzó el **20 de noviembre de 2017**.  
+- En esa semana se registraron **3 008 órdenes**.","[""SELECT DATE_TRUNC('week', order_purchase_timestamp) AS week_start,\n       COUNT(DISTINCT order_id) AS orders_cnt\nFROM orders\nWHERE EXTRACT(year FROM order_purchase_timestamp) = 2017\nGROUP BY week_start\nORDER BY orders_cnt DESC\nLIMIT 1;""]",,1/1,1
+t04,sin_datos,¿Cuántas devoluciones de productos hubo?,,,correcta,El agente indica que no se puede responder porque no hay datos de devoluciones.,2,4100,15.6,"- La pregunta busca el número total de devoluciones de productos.  
+- En el esquema disponible solo existe la columna **orders.order_status**, pero no se indica qué valores representan una devolución (por ejemplo, “returned”, “canceled”, “refunded”, etc.).  
+- Sin esa definición no podemos filtrar las filas correspondientes y, por lo tanto, no es posible calcular cuántas devoluciones hubo.  
+- Si puedes especificar qué valores de **order_status** deben considerarse como devoluciones, podré ejecutar la consulta y proporcionar el número exacto.",[],,,1

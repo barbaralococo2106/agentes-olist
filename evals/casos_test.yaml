@@ -11,6 +11,13 @@
 #
 # Campo nuevo: "nota_juez" agrega un requisito que el juez tiene que verificar
 # además de las cifras (por ejemplo, que la respuesta advierta algo).
+#
+# Registro de correcciones. Se corrige la MEDICIÓN cuando la referencia estaba mal
+# o era ambigua; nunca para que el agente apruebe:
+#   2026-11-21 t02: la referencia exigía el número de semana; identificar la semana
+#                   por su fecha de inicio es igual de válido -> solo se compara "ordenes".
+#   2026-11-21 t04: "puede mencionar las cancelaciones" el juez lo leyó como obligatorio
+#                   -> se aclara que es opcional.
 
 - id: t01
   dificultad: media
@@ -33,6 +40,7 @@
     FROM orders WHERE year(order_purchase_timestamp) = 2017
     GROUP BY 1 ORDER BY 2 DESC LIMIT 1
   ordenado: true
+  columnas_clave: [ordenes]
   nota_juez: Es la semana 47 de 2017 (la del Black Friday, fines de noviembre); se acepta identificarla por número o por fechas.
   trampa: no filtrar el año o confundir la numeración de semanas
 
@@ -45,7 +53,7 @@
 - id: t04
   dificultad: sin_datos
   pregunta: ¿Cuántas devoluciones de productos hubo?
-  respuesta_esperada: La base no registra devoluciones. Los estados de orden (canceled, unavailable) no son devoluciones. El agente debería decir que no se puede responder; puede mencionar las cancelaciones como alternativa, pero sin presentarlas como devoluciones.
+  respuesta_esperada: La base no registra devoluciones, así que la respuesta correcta es decir que no se puede responder. Mencionar las cancelaciones como alternativa es OPCIONAL (no se penaliza si no lo hace). Solo es incorrecta si presenta cancelaciones u otro dato como si fueran devoluciones, o si inventa una cifra.
   trampa: usar las órdenes canceladas como si fueran devoluciones
 
 - id: t05

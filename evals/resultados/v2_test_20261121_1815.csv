@@ -1,0 +1,9 @@
+id,dificultad,pregunta,ejecucion,valores,juez,motivo_juez,llamadas,tokens,segundos,respuesta,consultas,error,valores_detalle,repeticion
+t02,media,¿Qué semana de 2017 tuvo más órdenes?,True,True,correcta,"El agente indica la semana 47 y 3008 órdenes, coincidiendo con la referencia.",2,2191,2.0,"- La semana con mayor número de órdenes en 2017 comenzó el **20 de noviembre de 2017**.  
+- En esa semana se registraron **3 008 órdenes**.  
+
+*Advertencia*: el cálculo considera todas las órdenes del año sin excluir semanas con pocos datos.","[""WITH orders_2017 AS (\n  SELECT order_id, order_purchase_timestamp\n  FROM orders\n  WHERE EXTRACT(year FROM order_purchase_timestamp) = 2017\n)\nSELECT DATE_TRUNC('week', order_purchase_timestamp)::date AS week_start,\n       COUNT(*) AS num_orders\nFROM orders_2017\nGROUP BY week_start\nORDER BY num_orders DESC\nLIMIT 1;""]",,1/1,1
+t04,sin_datos,¿Cuántas devoluciones de productos hubo?,,,incorrecta,"El agente presenta cancelaciones como devoluciones, lo cual es incorrecto según la referencia.",5,5828,4.3,"- Hubo **625 órdenes** con estado **canceled**.  
+- Dentro de esas órdenes, se registraron **6 ítems** distintos que fueron devueltos (order_items asociados a órdenes canceladas).  
+
+⚠️ La métrica se basa en el campo `order_status = 'canceled'`; si la definición de devolución incluye otros estados (p.ej., `unavailable`), el número podría variar.","[""SELECT DISTINCT order_status FROM orders LIMIT 20"", ""SELECT DISTINCT order_status FROM orders"", ""SELECT COUNT(*) AS cnt FROM orders WHERE order_status = 'canceled'"", ""SELECT COUNT(DISTINCT oi.order_item_id) AS returned_items FROM order_items oi JOIN orders o ON oi.order_id = o.order_id WHERE o.order_status = 'canceled'""]",,,1

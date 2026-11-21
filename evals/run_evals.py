@@ -3,9 +3,11 @@ Etapa 4 — Evals del agente analista.
 
 Corre cada caso de evals/casos.yaml contra una versión del agente y lo mide de 3 formas:
 
-  1. Ejecución (determinística): ¿alguna consulta SQL del agente devolvió el mismo
-     resultado que la consulta de referencia? Es la métrica estándar de text-to-SQL
-     ("execution accuracy"). No mira la respuesta en texto, solo los datos.
+  1. Ejecución (determinística, DIAGNÓSTICA): ¿alguna consulta SQL del agente devolvió
+     el mismo resultado que la consulta de referencia? Es la métrica estándar de
+     text-to-SQL ("execution accuracy"), pero un agente puede llegar bien por otro camino
+     (p. ej. contar en SQL y calcular el porcentaje en el texto). Por eso sirve para
+     diagnosticar, pero no decide si el caso aprueba.
   2. Valores (determinística): ¿las cifras y nombres clave de la referencia aparecen
      en la respuesta final que lee el usuario?
   3. Juez (LLM-as-judge): otro modelo compara la respuesta con la referencia y decide
@@ -340,10 +342,13 @@ def imprimir_resumen(df, agente, modelo, nombre_set):
         for dif, g in juzgados.groupby("dificultad", sort=False):
             print(f"  {dif:<10} {(g['juez'] == 'correcta').sum()}/{len(g)}")
 
-    # Un caso "aprueba" una corrida si el juez dice correcta y, cuando hay referencia SQL,
-    # además la ejecución es correcta.
-    aprueba = (df["juez"] == "correcta") | (df["juez"].isna() & df["ejecucion"].fillna(False).astype(bool))
-    aprueba &= df["ejecucion"].isna() | df["ejecucion"].fillna(False).astype(bool)
+    # Un caso "aprueba" si lo que recibe el USUARIO es correcto: el juez dice correcta y,
+    # cuando hay referencia, las cifras clave aparecen en la respuesta. La ejecución SQL
+    # queda como diagnóstico (ver docstring).
+    tiene_ref = df["valores"].notna()
+    valores_ok = df["valores"].fillna(False).astype(bool)
+    juez_ok_o_sin_juez = (df["juez"] == "correcta") | df["juez"].isna()
+    aprueba = juez_ok_o_sin_juez & (~tiene_ref | valores_ok)
     tasa = aprueba.groupby(df["id"]).mean()
     fallan = tasa[tasa == 0].index.tolist()
     inestables = tasa[(tasa > 0) & (tasa < 1)]
