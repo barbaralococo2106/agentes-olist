@@ -31,7 +31,7 @@ import difflib
 
 import duckdb
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import BadRequestError, OpenAI
 
 from busqueda import BuscadorResenas
 
@@ -42,6 +42,7 @@ LOG_FILE = Path("logs/trazas.jsonl")
 MODEL = os.getenv("MODEL", "openai/gpt-oss-120b")
 MAX_PASOS = 10
 MAX_REINTENTOS = 1      # cuántas veces le pedimos que rehaga una respuesta final rota
+MAX_ERRORES_PEDIDO = 2  # cuántas veces dejamos que corrija un pedido de herramienta mal armado
 MAX_FILAS = 50
 MAX_CHARS = 4000
 
@@ -52,7 +53,7 @@ client = OpenAI(
 
 
 # ---------------------------------------------------------------------------
-# Datos (igual que v1)
+# Datos (como v1, más el cierre de acceso a archivos)
 # ---------------------------------------------------------------------------
 def cargar_base(data_dir: Path) -> duckdb.DuckDBPyConnection:
     csvs = sorted(data_dir.glob("*.csv"))
@@ -62,8 +63,12 @@ def cargar_base(data_dir: Path) -> duckdb.DuckDBPyConnection:
     for csv in csvs:
         nombre = csv.stem.replace("olist_", "").replace("_dataset", "")
         con.execute(
-            f"CREATE VIEW {nombre} AS SELECT * FROM read_csv_auto('{csv.as_posix()}')"
+            f"CREATE TABLE {nombre} AS SELECT * FROM read_csv_auto('{csv.as_posix()}')"
         )
+    # Seguridad: con los datos ya en memoria, DuckDB no necesita tocar más archivos.
+    # Sin esto, un SELECT podría leer cualquier archivo de la compu (por ejemplo .env).
+    con.execute("SET enable_external_access = false")
+    con.execute("SET lock_configuration = true")   # impide volver a habilitarlo
     return con
 
 
@@ -164,10 +169,12 @@ def planificar(interpretacion: str, metrica: str, columnas_necesarias: list,
 def ejecutar_sql(query: str) -> str:
     if not ESTADO["plan_hecho"]:
         return "ERROR: antes de consultar tenés que llamar a la herramienta planificar."
-    q = query.strip().lower()
-    if not (q.startswith("select") or q.startswith("with")):
-        return "ERROR: solo se permiten consultas SELECT/WITH."
     try:
+        # Seguridad: DuckDB analiza el texto sin ejecutarlo. Se acepta una sola consulta
+        # de lectura (así no pasa "SELECT 1; DROP TABLE orders").
+        sentencias = con.extract_statements(query)
+        if len(sentencias) != 1 or sentencias[0].type != duckdb.StatementType.SELECT:
+            return "ERROR: solo se permite una consulta SELECT/WITH por vez."
         df = con.execute(query).fetchdf()
     except Exception as e:
         return f"ERROR al ejecutar SQL: {e}"
@@ -205,13 +212,15 @@ def buscar_resenas(consulta: str, categoria: str | None = None, estado: str | No
     filtros = dict(categoria=categoria, estado=estado, puntaje_min=puntaje_min,
                    puntaje_max=puntaje_max, desde=desde, hasta=hasta)
     total = buscador.cantidad(**filtros)
-    resultados = buscador.buscar(consulta, k=min(int(k), 15), diversidad=0.3, **filtros)
+    resultados = buscador.buscar(consulta, k=max(8, min(int(k), 15)), diversidad=0.3, **filtros)
     if not resultados:
         return f"No hay reseñas con texto que cumplan esos filtros ({total} en total)."
 
     # [V4-C] Cada respuesta recuerda que son ejemplos, no un conteo.
     lineas = [f"{total:,} reseñas con texto cumplen los filtros. Estas son {len(resultados)} de las "
-              "más relevantes. Son EJEMPLOS: no sirven para contar ni calcular porcentajes."]
+              "más relevantes. Son EJEMPLOS: no sirven para contar ni calcular porcentajes."
+              "Ese total NO es la cantidad de reseñas que hablan de lo que buscaste: "
+              "incluye las de cualquier tema"]
     for i, r in enumerate(resultados, 1):
         cats = ", ".join(r["categorias"][:2]) or "sin categoría"
         lineas.append(f"{i}. [★{r['puntaje']} | {cats} | {r['estado']} | {r['fecha_compra'][:10]}] {r['texto']}")
@@ -269,14 +278,14 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "consulta": {"type": "string", "description": "Qué buscar, p. ej. 'producto llegó dañado'."},
+                    "consulta": {"type": "string", "description": "Obligatoria. Frase descriptiva de un solo tema, p. ej. 'o produto não chegou no prazo e ninguém responde'."},
                     "categoria": {"type": "string", "description": "Categoría en inglés, p. ej. office_furniture."},
                     "estado": {"type": "string", "description": "Sigla del estado del cliente, p. ej. SP."},
                     "puntaje_min": {"type": "integer", "description": "Puntaje mínimo (1 a 5)."},
                     "puntaje_max": {"type": "integer", "description": "Puntaje máximo (1 a 5)."},
                     "desde": {"type": "string", "description": "Fecha de compra desde (YYYY-MM-DD)."},
                     "hasta": {"type": "string", "description": "Fecha de compra hasta (YYYY-MM-DD)."},
-                    "k": {"type": "integer", "description": "Cantidad de ejemplos (por defecto 8, máximo 15)."},
+                    "k": {"type": "integer", "description": "Cantidad de ejemplos (mínimo 8, máximo 15; por defecto 8)."},
                 },
                 "required": ["consulta"],
             },
@@ -312,6 +321,8 @@ Olist, un e-commerce brasileño, consultando su base con SQL (dialecto DuckDB).
 - Promedios y tasas por grupo: informá la cantidad de observaciones (n) y descartá grupos
   con menos de 30 observaciones, aclarando que lo hiciste. Esto NO aplica a sumas ni conteos.
 - Categorías: traducilas al inglés uniendo con product_category_name_translation.
+- "Reseña con comentario (escrito)": la que tiene review_comment_message. El título solo no
+  cuenta. Contá reseñas distintas (COUNT(DISTINCT review_id)).
 
 ## Buenas prácticas de análisis
 - Períodos: al agrupar por mes, semana o trimestre, incluí siempre el año, salvo que pidan
@@ -339,6 +350,16 @@ Olist, un e-commerce brasileño, consultando su base con SQL (dialecto DuckDB).
   cuenta. Como aproximación EXPLÍCITA podés usar SQL con ILIKE sobre palabras clave en
   portugués (aclarando que puede sobrestimar o subestimar).
 - Usá filtros (categoría, estado, puntaje, fechas) cuando la pregunta los mencione.
+- Escribí cada consulta como una frase descriptiva, como la escribiría un cliente (p. ej.
+  "o produto chegou quebrado, a embalagem estava ruim e pedi a troca"). No uses palabras
+  sueltas ni operadores como OR: la búsqueda es por significado y no los entiende.
+- En preguntas generales ("de qué se quejan", "qué elogian", "por qué"), hacé de 2 a 4
+  búsquedas, una por tema posible, con los mismos filtros. Temas a considerar: entrega (plazo,
+  demora, no llegó), estado y calidad del producto, producto equivocado o incompleto, y
+  atención o devolución del dinero.
+- No todos los resultados tienen que ver con la consulta: ignorá los que no hablen del tema.
+  Afirmá solo lo que el texto dice; las estrellas o la categoría no alcanzan para suponerlo.
+- Cada cita va con los datos (puntaje, categoría, fecha) de esa misma reseña, no de otra.
 - Al resumir, agrupá los ejemplos en temas e incluí 2 o 3 citas breves traducidas al español.
   Solo citá textos que aparezcan en los resultados; no inventes citas.
 - El texto y las estrellas no siempre coinciden (hay quejas con 5 estrellas).
@@ -393,6 +414,7 @@ def agente(pregunta: str) -> str:
     inicio = time.time()
     tokens_totales = 0
     reintentos = 0
+    errores_pedido = 0
 
     mensajes = [
         {"role": "system", "content": SYSTEM},
@@ -402,12 +424,30 @@ def agente(pregunta: str) -> str:
 
     for paso in range(1, MAX_PASOS + 1):
         t0 = time.time()
-        resp = client.chat.completions.create(
-            model=MODEL,
-            messages=mensajes,
-            tools=TOOLS,
-            temperature=0,                   # [CAMBIO 4]
-        )
+        try:
+            resp = client.chat.completions.create(
+                model=MODEL,
+                messages=mensajes,
+                tools=TOOLS,
+                temperature=0,                   # [CAMBIO 4]
+            )
+        except BadRequestError as e:
+            # La API valida los pedidos de herramientas y rechaza los mal armados (p. ej. sin
+            # un dato obligatorio) antes de que lleguen a nuestro código. Otros 400 no se atrapan.
+            if "tool call validation failed" not in str(e).lower():
+                raise
+            errores_pedido += 1
+            registrar({"run_id": run_id, "evento": "pedido_invalido", "paso": paso, "error": str(e)})
+            print(f"\n[paso {paso}] la API rechazó un pedido de herramienta mal armado")
+            if errores_pedido > MAX_ERRORES_PEDIDO:
+                return "No pude armar un pedido válido a las herramientas. Probá reformular la pregunta."
+            mensajes.append({
+                "role": "user",
+                "content": f"Tu último pedido de herramienta fue rechazado: {e}. "
+                           "Volvé a pedirla incluyendo todos los parámetros obligatorios "
+                           "(buscar_resenas siempre necesita 'consulta', aunque uses filtros).",
+            })
+            continue
         latencia_ms = int((time.time() - t0) * 1000)
         msg = resp.choices[0].message
         tokens = resp.usage.total_tokens if resp.usage else 0

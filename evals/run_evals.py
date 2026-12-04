@@ -344,6 +344,14 @@ def correr_caso(modulo, medidor, registro, caso, usar_juez):
     if usar_juez and not error:
         fila["juez"], fila["motivo_juez"] = juzgar(modulo.client, caso, referencia_txt, respuesta)
 
+    # Si el agente se rompió, el caso está fallado: no hay respuesta que juzgar, pero tiene
+    # que contar en los promedios (si quedara vacío, saldría del cálculo e inflaría la nota).
+    if error:
+        if usar_juez:
+            fila["juez"], fila["motivo_juez"] = "error", "el agente no llegó a responder"
+        if fila["ruta"] is not None:
+            fila["ruta"] = False
+
     return fila
 
 
@@ -397,10 +405,15 @@ def imprimir_resumen(df, agente, modelo, nombre_set):
     juez_ok_o_sin_juez = (df["juez"] == "correcta") | df["juez"].isna()
     aprueba = juez_ok_o_sin_juez & (~tiene_ref | valores_ok)
     aprueba &= df["ruta"].isna() | df["ruta"].fillna(False).astype(bool)
+    roto = df["error"].fillna("") != ""
+    aprueba &= ~roto
     tasa = aprueba.groupby(df["id"]).mean()
     fallan = tasa[tasa == 0].index.tolist()
     inestables = tasa[(tasa > 0) & (tasa < 1)]
     print("\nCasos que fallan siempre: " + (", ".join(fallan) if fallan else "ninguno"))
+    if roto.any():
+        print(f"Corridas en las que el agente se rompió (cuentan como falladas): {roto.sum()} "
+              f"({', '.join(sorted(set(df.loc[roto, 'id'])))})")
 
     # Desacuerdos: el SQL coincide con la referencia pero el juez dice que no (o al revés).
     # Son los casos que más conviene revisar a mano: o el juez se equivocó,

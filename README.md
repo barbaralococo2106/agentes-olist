@@ -12,7 +12,7 @@ El agente responde preguntas de negocio en lenguaje natural ("¿qué categorías
 | 2. Contexto y observabilidad | Esquema y reglas del dominio en el prompt, trazas JSONL, validación de la respuesta final (`src/agente_v2.py`) | ✅ |
 | 4. Evals | Sets de desarrollo, validación y test; tres métricas; corridas repetidas (`evals/`) | ✅ |
 | 4b. Generalización | Perfil de datos automático, buenas prácticas y planificación verificada por código (`src/agente_v3.py`) | ✅ |
-| 3. RAG sobre reseñas | Búsqueda semántica en el texto de las reseñas y routing entre SQL y texto | ⏳ |
+| 3. RAG sobre reseñas | Búsqueda semántica en el texto de las reseñas y routing entre SQL y texto (`src/agente_v4.py`) | 🔧 En ajuste |
 | 5. Frameworks y MCP | LangGraph y servidor MCP | ⏳ |
 | 6. Producción | Costos, guardrails y deploy | ⏳ |
 
@@ -40,6 +40,23 @@ Qué explica la mejora de la v3:
 - **t05:** al reportar el total de un año incompleto (2018), el agente no siempre advierte que el período está incompleto, aunque la información está en su contexto. El arreglo previsto es verificarlo con código en la herramienta de planificación, en una v4 que se medirá con un set de test nuevo.
 - **Costo:** la v3 usa unas 2,4 veces más tokens que la v2 y tiene más latencia.
 
+## Estado de la v4 (RAG)
+
+Hecho:
+- **Seguridad:** el SQL del modelo ya no puede leer archivos ni ejecutar más de una sentencia.
+- **Robustez:** si la API rechaza un pedido de herramienta mal armado, el agente reintenta en vez de cortarse.
+- **Medición:** un caso en el que el agente se rompe ahora cuenta como fallado. Con esa regla, la primera corrida del set RAG (8 casos) da 37,5% según el juez, no 50%.
+- **Búsqueda:** instrucciones para usar frases descriptivas y varias búsquedas por tema, mínimo de 8 resultados y aclaración de qué significa el total.
+
+Observado al revisar a mano (corridas parciales de pocos casos):
+- El agente a veces inventa citas o afirmaciones que no están en las reseñas recuperadas, y el juez no siempre lo detecta.
+- No siempre hace varias búsquedas, así que puede concluir solo sobre el tema que buscó.
+
+Pendiente:
+- Verificar por código que cada cita exista en lo recuperado.
+- Verificar que las cifras aproximadas se presenten como aproximadas (r05).
+- Escribir preguntas RAG nuevas para la medición final, y correr el set RAG con repeticiones y las 10 preguntas de test. El mínimo de resultados y la aclaración del total todavía no se midieron.
+
 ## Setup
 
 ```bash
@@ -54,9 +71,10 @@ Datos: descargar "Brazilian E-Commerce Public Dataset by Olist" de Kaggle y desc
 ## Uso
 
 ```bash
-python src/agente_v3.py                               # modo interactivo
-python evals/run_evals.py --agente v3 --set test      # evaluar
-python evals/run_evals.py --agente v3 --repeticiones 3
+python src/indexar_resenas.py                         # una sola vez: índice para la v4
+python src/agente_v4.py                               # modo interactivo
+python evals/run_evals.py --agente v4 --set rag       # evaluar RAG
+python evals/run_evals.py --agente v3 --set test      # medición de la tabla de resultados
 ```
 
 Stack: Python, DuckDB, SDK de OpenAI apuntando a Groq (plan gratuito), modelo gpt-oss-120b (juez: gpt-oss-20b).
