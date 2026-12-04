@@ -12,6 +12,14 @@ Es un proyecto de aprendizaje sobre arquitectura de agentes. Quien lo desarrolla
 
 El código, los comentarios, los prompts y los casos de evaluación están en español.
 
+## Al pedir commit y push
+
+Un pedido de commit y push marca un cambio sustancial. En ese orden:
+
+1. Lanzar el subagente `documentador` (pasándole el enlace de la presentación) y esperar a que termine.
+2. Contar qué actualizó.
+3. Hacer el commit y el push, incluyendo `docs/` en el mismo commit.
+
 ## Comandos
 
 Todo se corre **desde la raíz del repo** (las rutas `data/` y `logs/` son relativas). En esta máquina el entorno virtual está en la carpeta superior (`../.venv`), no en `.venv` como dice el README.
